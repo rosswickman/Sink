@@ -1,32 +1,77 @@
-# Repository Guidelines
+# Sink Repository Guide
 
-## Project Structure & Module Organization
+## Non-obvious constraints
 
-Sink runs on Nuxt 4 and Cloudflare Workers. Application code lives in `app/` (pages, layouts, components, composables) while Worker entry points and API handlers are in `server/`. Zod schemas for payload validation are in `schemas/`, static assets in `public/`, and reference docs (deployment, API, configuration) in `docs/`. Automated scripts (`build-map.js`, `build-colo.js`) sit in `scripts/`; tests reside in `tests/` with `setup.ts`, `sink.spec.ts`, and utilities. Core configuration is centralized in `nuxt.config.ts`, `wrangler.jsonc`, `eslint.config.mjs`, and `vitest.config.ts`.
+- Write all documentation and code comments in English.
+- Use Node.js 24 or newer and pnpm 11.11.0 (`package.json` is authoritative). The root package is the Nuxt app; `docs/` is the `@sink/docs` VitePress workspace package.
+- Do not hand-edit `app/components/ui/**`; it is managed by shadcn-vue and excluded from ESLint.
+- Read `DESIGN.md` before UI work. The authoritative design sources are `app/assets/css/tailwind.css` and `app/components/ui/**`; `DESIGN.md` is a derived summary.
+- Do not invent undocumented design tokens.
+- Feature-level classes should stay focused on layout and composition. Prefer shared component variants and sizes over overriding primitive chrome such as radius, border, shadow, background, typography, padding, height, or focus, hover, and disabled states. Recurring product-specific exceptions should become app-owned wrappers outside `app/components/ui/**`.
+- Use `DropdownMenu` for compact contextual action lists and `Popover` for richer anchored content; do not simulate menu items with buttons inside a `Popover`.
+- Compose dashboard navigation and utilities with `SidebarMenu`, `SidebarMenuItem`, and `SidebarMenuButton`; do not recreate sidebar hover, focus, radius, or collapsed behavior with raw controls.
+- After changing design tokens or `DESIGN.md`, run `npx @google/design.md lint DESIGN.md` and resolve all errors.
+- Nuxt and server utilities are auto-imported. Follow nearby code before adding explicit imports for framework globals.
+- Use `@lucide/vue` for Lucide icons; do not add `lucide-vue-next`.
+- Application forms must live in dedicated `*Form.vue` components and should prefer `@tanstack/vue-form`. Generated components under `app/components/ui/form/**` may use `vee-validate` internally.
+- Business dialogs must live in dedicated `*Dialog.vue` or `*Modal.vue` components; use `AlertDialog` for confirmations and `ResponsiveModal` for task content that adapts between dialog and drawer, and do not inline these implementations in unrelated components.
+- Locale messages live in `i18n/locales/<locale>/*.json` and are loaded through the module list in `i18n/i18n.ts`. Organize feature messages by their owning product domain; do not introduce cross-cutting `ux`, `ui`, or `messages` namespaces at the top level or across product domains.
+- Keep every locale directory aligned on module files, translation keys, and interpolation placeholders. When moving a key or changing the module list, update every locale and all application references in the same change.
 
-## Build, Test, and Development Commands
+## Setup and commands
 
-Use pnpm with Node 20.11+. Key commands:
+```bash
+pnpm install                              # also runs build:map, gen:types, nuxt prepare, and hook setup
+pnpm dev                                  # Nuxt dev server on port 7465
+pnpm build                                # production build with an 8 GB Node heap
+pnpm preview                              # requires existing .output build artifacts
+pnpm dev:docs                             # VitePress docs dev server
+pnpm build:docs                           # production docs build
+pnpm preview:docs                         # preview the docs build
+pnpm lint                                 # check only
+pnpm lint:fix                             # modifies files
+pnpm types:check
+pnpm test --run                           # full Vitest run, not watch mode
+pnpm test --run tests/api/link.spec.ts    # one test file
+pnpm test --run -t 'creates new link'     # tests matching a name
+```
 
-- `pnpm dev` spins up the Nuxt dev server with local Worker bindings.
-- `pnpm build` runs `nuxt build` plus the map generator to verify production bundles.
-- `pnpm preview` executes `wrangler dev --var ...` for a full Worker preview.
-- `pnpm lint` / `pnpm lint:fix` invoke ESLint (`@antfu/eslint-config`, `eslint-plugin-better-tailwindcss`).
-- `pnpm test` triggers the Vitest suite.
-- `pnpm deploy:worker` and `pnpm deploy:pages` publish to Cloudflare Workers or Pages respectively.
+- ESLint and TypeScript extend generated `.nuxt` files. If they are missing, run `pnpm postinstall` (or `pnpm install`) before diagnosing config errors.
+- Authenticated tests need `NUXT_SITE_TOKEN`; local values are loaded from `.env`, with `.env.example` as the template.
+- There is no validation CI workflow. Run the relevant lint, typecheck, and test commands locally.
+- The pre-commit hook only runs `eslint --fix` on staged JS/TS/Vue files; it does not replace full-project verification.
 
-## Coding Style & Naming Conventions
+## Architecture and data flow
 
-Favor TypeScript with `<script setup>` single-file components, 2-space indentation, single quotes, and trailing commas. Components and composables use PascalCase (`app/components/StatsCard.vue`), route directories use kebab-case (`app/dashboard/links`), and functions/state use camelCase. Keep Tailwind or shadcn-vue tokens in reusable helpers under `app/lib` or `components/ui`; avoid magic values inline. Run `pnpm lint` before every commit to satisfy ESLint, Tailwind, and lint-staged hooks.
+- `app/` is a client-only Nuxt 4 UI (`ssr: false`); `/` and `/dashboard/**` are prerendered, and `/dashboard` redirects to `/dashboard/links`. `server/` is the Nitro backend using the `cloudflare-module` preset outside Cloudflare Pages.
+- `shared/` owns schemas, cross-runtime utilities, and shared types. Prefer `#shared/...`; `app/types/index.ts` only re-exports selected shared types for UI use. Never import `app/**` from `server/**`; move cross-runtime code to `shared/**` instead.
+- Use `useAPI()` for authenticated internal APIs, mutations, polling, searches, and abortable user flows. Reserve Nuxt `useFetch` for read-only data where AsyncData caching, deduplication, or shared state provides a concrete benefit.
+- D1 is the authoritative link store. KV is a write-through read cache and the temporary source for pre-D1 links until D1 records a completed KV-to-D1 migration run. Route link persistence through `server/utils/link-store.ts`; direct KV-only writes can lose authoritative data.
+- Link validation has separate create, edit, import, stored, and legacy-KV contracts in `shared/schemas/link.ts`. Do not merge them or remove legacy KV parsing without explicit confirmation that every deployed instance has completed KV-to-D1 migration.
+- `server/middleware/1.redirect.ts` intentionally runs before `2.auth.ts`: public short-link resolution happens first, while every `/api/**` request is authenticated by site token or allowed Cloudflare Access identity.
+- Cloudflare bindings are declared in `wrangler.jsonc`: `DB`, `KV`, `ANALYTICS`, `ANALYTICS_SQL`, `AI`, `R2`, and `ASSETS`. Regenerate the ignored `worker-configuration.d.ts` with `pnpm gen:types` after changing bindings.
+- The realtime dashboard is intentionally pseudo-live: it polls analytics every 10 seconds, then replays the initial and newly discovered access events through a bounded client-side queue at roughly one event per second. Pausing stops polling, queue replay, and WebGL motion; it is not an SSE or WebSocket stream.
 
-## Testing Guidelines
+## Database and deployment
 
-Vitest is configured in `vitest.config.ts` with `@cloudflare/vitest-pool-workers` handling Worker contexts. Place new specs in `tests/*.spec.ts`, reusing `tests/utils.ts` and `tests/setup.ts` for shared fixtures. Prioritize coverage for link creation flows, analytics counters, and permission boundaries. Mock Cloudflare KV and Analytics interactions—credentials must never be required for local runs. CI executes `pnpm test`, so ensure suites pass offline.
+```bash
+pnpm db:generate         # schema: server/database/schema.ts; output: drizzle/
+pnpm db:migrate:local    # apply migrations to local Wrangler D1
+pnpm db:migrate:remote   # mutates the configured remote D1 database
+```
 
-## Commit & Pull Request Guidelines
+- Commit generated migrations when changing the Drizzle schema; tests read and apply migrations from `drizzle/` automatically.
+- Prefer Drizzle ORM for constructing and executing SQL. Use raw D1 SQL only when Drizzle cannot express the operation clearly or an existing migration-specific atomic pattern must be preserved.
+- `pnpm deploy:pages` and `pnpm deploy:worker` both run remote D1 migrations before publishing and assume build artifacts already exist. Treat them as production-mutating commands, not verification commands.
 
-Git history follows Conventional Commits (`fix: adjust analytics filter`, `chore(release): bump version to v0.2.1`). Before pushing, confirm `pnpm lint && pnpm test` pass and attach screenshots or recordings for UI changes. PR descriptions should outline motivation, scope, related issues, and rollout considerations. When adding or renaming environment variables, update `docs/configuration.md` and mention new `.env` keys in the PR body.
+## Testing quirks
 
-## Configuration & Security Tips
+- Vitest uses `@cloudflare/vitest-plugin`, `wrangler.jsonc`, one Worker, `isolate: false`, and `maxWorkers: 1`. Storage is shared across the run. Analytics SQL is remote-only, so `tests/setup.ts` supplies a local stub.
+- Worker tests execute `.output/server/index.mjs` from `wrangler.jsonc`. Run `pnpm build` after server changes before the final test run, or tests may exercise stale output.
+- Use unique slugs and cleanup helpers from `tests/utils.ts`; do not make state-sharing suites concurrent.
+- `tests/setup.ts` applies all D1 migrations before tests. Update migrations, not ad hoc test setup, when schema changes.
 
-Environment variables (e.g., `NUXT_SITE_TOKEN`, KV bindings, Analytics tokens) live in `.env`, while `wrangler.jsonc` defines Worker bindings. Use `pnpm preview` or `wrangler dev --var KEY:VALUE` to inject local secrets. Never commit real credentials—document placeholders in `docs/configuration.md` instead. If Cloudflare resources or binding names change, update both `wrangler` config and the corresponding references under `server/` to avoid deployment regressions.
+## Generated artifacts
+
+- `pnpm install` regenerates ignored `public/world.json` via `build:map`.
+- `pnpm build` regenerates `public/sphere.bin` through its prebuild hook. `build:colo` and `build:testimonials` generate `public/colos.json` and `app/data/testimonials.json`; the testimonial task is network-dependent and randomizes order.
